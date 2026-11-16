@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "catalog.h"
 #include "items.h"
 #include "log.h"
 
@@ -144,7 +145,7 @@ bool same(const Slot& a, const Slot& b) { return a.id == b.id && a.count == b.co
 
 // "Hand Gun x15" for a log line or a note.
 const char* describe(int id, int count, char* buf, size_t n) {
-  std::snprintf(buf, n, "%s%s", items::name(id), items::quantity(id, count).text);
+  std::snprintf(buf, n, "%s%s", catalog::name(id), catalog::quantity(id, count).text);
   return buf;
 }
 

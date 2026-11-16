@@ -70,6 +70,14 @@ under Wine, with the Steam overlay's way of hooking or Windows' compatibility sh
 the proxy take the Windows path under Wine). Keep its scratch
 folder in `~/.cache/re3cc-test/adopt`, not in `/tmp`. See "The panel's hooks on Windows".
 
+`tests/test_itemtext.cpp` (native `g++`, no Wine) reads every item name out of a dump through
+`src/itemtext.h`, the decoder the catalog uses, and checks that each of `items.h`'s items reads back as
+itself and each placeholder as a placeholder (build and run commands in its header; "PASSED").
+
+`tests/test_crash.cpp` runs the crash logger under Wine: its filter called as UnhandledExceptionFilter
+calls it, beside filters that chain back to ours, a new exception raised inside one, two threads, and
+SetUnhandledExceptionFilter made to do nothing (build and run commands in its header; "PASSED").
+
 ### Testing without playing
 
 The game can be brought up headless, on this machine, without taking the screen: Steam must be
@@ -200,9 +208,10 @@ software Vulkan on this host (no lavapipe) to test with in the meantime.
   meanwhile would be thrown away by that restore rather than corrupt anything. That screen is the
   memory card screen, another entry on the same task 1 (`game::card_screen()`, see "The memory cards
   and the save and load screen"), so it can never be up at the same time. The infinite-ammo hold deliberately runs on every
-  tick, screens included: gating it on "no other task-1 screen is up" was tried and dropped, because
-  the gameplay task is chained onto task 1 too (`Task_chain(1, 0x469400)` at 0x42C2E0), so that test
-  may well be true throughout play and would silently turn the cheat off.
+  tick, screens included: gating it on "no other task-1 screen is up" was tried and dropped. The
+  reason given then was wrong: `Task_chain(1, 0x469400)` at 0x42C2E0 was taken for the gameplay
+  task, but 0x469400 is the door's task, chained by the room change at every door (2026-11-08, see
+  "Door transitions"). Task 1 is idle through ordinary play.
 - Back up `english\saves\` before experiments that write saves.
 - The user commits every repo themselves — do not `git commit`/`push` unless asked.
 
@@ -312,6 +321,20 @@ lean on the way RE1 had one. Addresses are build 21774525 (English).
   dwords are addresses inside some other loaded module. Enigma leaves the **real** API addresses
   there, so the tick re-points the game's `PeekMessageA` slot by value, as RE1 does.
   `find_iat()` must run before anything asks for a slot — `dllmain` calls it right after the unpack.
+- **The crash logger** (`crash.cpp`) takes the top-level exception filter in DllMain, chains the game's
+  own once its `SetUnhandledExceptionFilter` resolves to the hook or its slot is re-pointed, and once a
+  second puts ours back on top of a filter set over it some other way, chaining to that one. Since
+  2026-11-10 (found reading an RE4OGCabbyCodes user's crash report; the same file there): a filter set
+  over ours that chains to the one it replaced - ours - made the two pass a crash round until the stack
+  ran out (`tests/test_crash.cpp`: 5,456 dumps with the file before); ours given an exception it is
+  already passing on, on the same thread, now stops there, while a new one raised inside the filter it
+  passed one on to (a packer's handler may) is still passed on, three deep at most.
+  SetUnhandledExceptionFilter made to do nothing (a `ret 4` over its first bytes - some crash handlers
+  do that once theirs is set, when a CrashDumps folder is beside the game) is said once and left alone:
+  before, every reassert took the caller's eax for the previous filter and logged "ours is back on top"
+  each second. A "previous filter" that is no code is not chained to; the same exception given to ours
+  again is a line, not another dump; the dump has every register, the top 0xC0 bytes of the stack raw,
+  and the filter it is passed on to.
 - A cooperative task scheduler: `Task_chain(id,entry)`
   (0x42AF90) writes the entry to `0xA59128 + id*0x80` and marks `0xA59124 + id*0x80` runnable;
   `Task_sleep(frames)` (0x42AFB0) yields through the running task's block (`[0xA592A4]`);
@@ -834,6 +857,33 @@ mark, 0x3A an apostrophe, 0x3B a hyphen, 0x09/0x0A the quotation marks. `src/ite
 from the table and the name blob with that decoding; the same trick reads every item description and
 every in-game message out of `.data`.
 
+### Items from other mods (src/catalog.cpp, src/itemtext.h; the pickers and the box)
+Added 2026-11-13, when the user said some players run this mod beside mods that add items. No such
+mod was looked at; this is what any of them has to do for the game to show an item.
+- **What a mod has to change.** An item is a byte in a slot, so there are 256 ids. The game shows one
+  through its item table (kind, slot maximum, the examined name, the ammo) and through **one name
+  lookup, 0x42F292**: `name = text + u16[offsets + id*2]`, with `id` swapped for `column2 - 0x55` once it
+  has been examined (signature "item names", from 0x42F29A).
+  - The item table's 172 records end where the combination table starts (0x52AF00). More records
+    mean a table somewhere else, with the code's 24 references to it repointed.
+  - The name offsets have 198 entries: 172 ids, then the 26 examined names.
+  - The 18 `BOTU` records are free ids a mod can name without moving anything.
+- **The catalog** follows the code, not the addresses. Once a second the tick re-reads the item
+  table's operand at the pickup site and the lookup's three operands. A site whose bytes no longer
+  match is dropped. The tick then rescans the records to the first kind outside 1..8, decodes every
+  name and rebuilds the list. A changed list is published whole, the old one kept for readers on the
+  panel's side; after 64 changes it stops following.
+- **For each id:**
+  - an `items.h` item the game still names the same way (`same_item`: the game's name, then nothing
+    or " (", so `Crank (Square Crank)` is still `Crank`) keeps `items.h`'s name;
+  - an id the game names otherwise, `BOTU` and `no item` aside, is listed under the game's name, with
+    its kind and maximum, and marked as another mod's (the picker's tooltip, one log line each);
+  - a record past 0xAB with no name to read (a mod that answers the lookup in code of its own) is
+    listed as "item 0xNN".
+- **Checked offline only.** `test_itemtext` reads all 153 listed items back as themselves and the 18
+  placeholders as placeholders, in both exes. No run of the game yet: the build was written on
+  2026-11-13 with the game not installed on this machine and installed on the laptop only.
+
 ### The reloading tool's proficiency (src/game.cpp, the panel's "Reloading tool")
 Found 2026-10-07 from the dumps; the editor has not been run in the game yet (see "What is not done
 yet").
@@ -1103,8 +1153,58 @@ Key put in from the panel.
     through the device and 0x7F was never taken. They then got another 0x7E from the panel, which
     nothing in the Dead Factory takes any more.
 
+### Door transitions (read offline 2026-11-08; the mod does nothing on screen during one)
+Traced when a user reported "a flashing effect on door transitions". The game was not installed here,
+so the door files came from the laptop's `Rofs1.dat`; nothing was run.
+- **The room change** 0x42C250, in order:
+  - background mode 1 (0x424C60(1, 0): `0xA628B5` = 1, no camera picture);
+  - **the door loader** 0x469E80;
+  - `Task_chain(1, 0x469400)`: **the door's task**, which calls 0x469430, 0x4696D0 and 0x469CE0
+    from the table at 0x52AC40;
+  - the door record's position, the stage (0x4688D0 when it changes) and the music (0x42A270);
+  - **the room load 0x4684D0, while the door is still playing**;
+  - a wait for the door to end (state flag 0x400000), then background mode 2 (0x424C60(2, 0)).
+- **The door loader** holds save flag **0x800** while it loads `bio19/data/door/doorXX.do2` (XX from
+  the record's +0xC). It loads the file so that the sound bank ends at PS 0x8019D000; the bank's
+  size, rounded up to 0x800, is the u16 at 0x52A838 + 12 × XX.
+- **The door's task**:
+  - The init sets state flag **0x400000** and starts the door's script.
+  - The loop runs the vsync divider `0xA628B4` at 1 (60 fps) unless the door's flags (+0xC1 & 0x40)
+    say otherwise. It runs the script on four threads from 0xA4C9C8, through the room scripts'
+    interpreter, until thread 0 ends. A held button bit 0x80 (`0xA5C85C`) ends it at once.
+  - The end starts fade 0 (0x424CA0: colour 0xFFFFFF, 16 frames), puts the divider back to 2 and
+    clears 0x400000.
+- **The room load** clears the save flags' low word, 0x8 and 0x800 among them. It points every entity
+  slot from 1 at a zeroed dummy (0xA5CE70), with the list's end at index 2, and starts the pool again
+  at `[0xA5C89C]`. That is PS 0x8011A004 on PC: the stage "overlays" are native code, and 0x42AF30
+  answers 1.
+- **The emulated PlayStation RAM**: PC = (PS & 0x7FFFFFFF) + 0x5349E8 (0x506DE0 → 0x414030).
+  - The room's pool starts at PS 0x8011A004: the RDT, then what the room loads after it, entity
+    records of 0x1FC bytes among it, bump-allocated through `[0xA5C8A0]`. Nothing checks a limit.
+  - **PS 0x80194000 up is a shared work area** (262 references). The frame's background path
+    (0x423BDE) keeps a 320x240 picture at 0x8019C000. The status screen's code loads at 0x8019C000,
+    0x801A1000, 0x801AC000 and 0x801B1000. The door's model, animation and script start at
+    0x8019D000, its work records at 0x801B8E00.
+- **The door files**: `Rofs1.dat` is `DATA/DOOR`, holding 78 `DOORxx.DO2` files of 41,892-69,536
+  bytes unpacked (an extractor in the format of "The Rofs archives" was written and not kept).
+  - After the sound bank comes the header that lands at 0x8019D000. Its +0 and +4 are offsets: the
+    model, and the texture the init uploads.
+  - From +8 is the door's script, laid out as a room script: a u16 function table, then the
+    functions.
+  - **No door script tests or sets the first dword of flag group 0 or 1** (0x4C/0x4D, any value: none
+    in all 83,756 bytes). So a door never raises the letterbox bit 0x8 or the movie bit 0x10000.
+- **What the mod does during a door: nothing on screen.**
+  - The panel's two screens are task-1 entries, and the door's task replaces them. The skip and its
+    hint need 0x8 or 0x10000.
+  - The one per-frame write into the PS RAM is One hit kills' HP hold. It writes through the entity
+    list, which names the old room's records until the room load. Those lie in the pool, below the
+    picture at 0x8019C000, so only the door's sound bank (from 0x80197800 for the largest) could be
+    under one, never its model or script.
+  - A skip that is running when a scene takes a door ends at the room load (its 0x8 is cleared), and
+    the door shows from there.
+
 ### Signatures
-All sixty-eight are unique in the code section and every operand is cross-checked against the other
+All sixty-nine are unique in the code section and every operand is cross-checked against the other
 sites that name it; `tools/check_sigs.py` runs them with those checks against the dump and asserts
 the build-21774525 values. The countdown's three agree on the frame count, the hundredths and last
 frame's save flags, and the clock its tick reaches through `esi` (the save flags less the frames
@@ -1188,6 +1288,12 @@ cutscene skip holds the same guard while it asks, while it fast-forwards (not wh
 choice waits for the player) and for 400 ms after, so the key that answered it is not also a press.
 
 ## What is not done yet
+- **Items from other mods have not been seen in the game** ("Items from other mods"). The log of the
+  next run should say "items: 153 offered, 0 of them from another mod". Nothing has been tried yet
+  with a mod that adds items.
+- **The crash logger's changes of 2026-11-10** ("The crash logger"): run in `tests/test_crash.cpp` and
+  loaded by `test_adopt` only - not seen at a real crash, beside a crash handler that locks the filter,
+  or with Enigma's own exceptions in the game.
 - **The panel has not been seen on Windows yet.** The first Windows run (2026-10-08, the user's
   laptop, Steam build 21774525, no Steam overlay in the game) loaded the mod: discovery found all 18
   anchor groups, the tick ran, and closing the game logged "process exiting". But it never saw the
@@ -1253,6 +1359,13 @@ choice waits for the player) and for 400 ms after, so the key that answered it i
   keyboard navigation. Nothing was copied and no card file was written (the run was killed). Find
   out what the demo does to the card, and whether a confirmed change in the demo would write that
   image over the player's file, before trusting the save manager while a demo runs.
+- **The door flash a user reported (2026-11-08).** Nothing in the mod draws or changes the picture
+  during a door (see "Door transitions"). The likeliest source is the game or GOG's wrapper. Still
+  needed from the reporter:
+  - what flashes;
+  - Windows or Linux;
+  - whether it happens with the stock `ddraw.dll` put back;
+  - their `RE3-1999CabbyCodes.log` and `dxcfg.ini`.
 - **Which end of a Mercenaries run gets the half-pay results screen** (screen 2, see "The money").
 - **A voiced in-game scene past the opening** has not been run through the skip: the headless test
   can only reach the intro narration and the opening scene. Both voice paths are the same player

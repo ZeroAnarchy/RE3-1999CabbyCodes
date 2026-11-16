@@ -282,9 +282,8 @@ inline const char* bank_name(int b) {
 // gears, oils, lighter, weapon parts...), the reloading tool, the files and the
 // maps. Other keeps what is used up and is neither ammo nor a heal: the gun
 // powders, ink ribbons and Inf. Bullets.
-inline int bank(int id) {
-  const Def* d = find(id);
-  switch (d ? d->kind : kNone) {
+inline int bank_of(int kind, int id) {
+  switch (kind) {
     case kWeapon: return kBankWeapons;
     case kAmmo: return kBankAmmo;
     case kHeal: return kBankHeal;
@@ -298,6 +297,10 @@ inline int bank(int id) {
       return kBankKey;
     default: return kBankOther;
   }
+}
+inline int bank(int id) {
+  const Def* d = find(id);
+  return bank_of(d ? d->kind : kNone, id);
 }
 
 // Names compared the way a reader sorts them, case aside.

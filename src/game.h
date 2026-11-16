@@ -205,6 +205,14 @@ int item_table_last();  // the last id the table has a record for
 // ammo, ink ribbons and the reloading tool - anything of kind 2, 5 or 6 that a
 // slot holds more than one of.
 bool item_stacks(int id);
+// Items another mod adds or renames. The game names an item through one
+// lookup (the item table's examined column, a u16 offset table and the text);
+// refresh_item_tables reads where the code points both now - a mod that moves
+// or grows them is followed - and says whether anything moved. Main thread.
+bool refresh_item_tables();
+// The game's own name for an item, decoded from its shifted text; false when
+// the names were not found or the record does not hold a name.
+bool item_name_live(int id, char* out, size_t n);
 
 // --- cutscenes -----------------------------------------------------------------------
 // A scripted scene runs with bit 0x8 of the save block's flags set - the bit the

@@ -242,6 +242,12 @@ and Inf. Bullets. How many of an item one slot
 holds is the game's own number too, so a Magnum takes six rounds and a stack of Handgun Bullets goes
 to 250.
 
+**Items from other mods.** If you play with another mod that adds items to the game, or gives one
+of its unused item slots a new item, those items show up in the lists too, under the names that mod
+gives them, filed by the kind of item it says they are, and with the counts it sets. Hover over one to see
+its item number. The panel reads the game's own item list as it runs, so nothing needs setting up;
+the log names every item it found this way.
+
 **The item box** is the game's: the same 64 slots every item box in the city opens. **Store**
 beside an inventory slot puts that item in it, **Take** puts a box item into your inventory, and
 **x** throws one away (after asking). Ammo, ink ribbons and the reloading tool top up a stack of the

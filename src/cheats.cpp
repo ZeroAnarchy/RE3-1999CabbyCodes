@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "config.h"
+#include "catalog.h"
 #include "items.h"
 #include "log.h"
 #include "mem.h"
@@ -144,7 +145,7 @@ bool hold_ammo(bool hold, int* item_out) {
     game::write_slot(b.equipped, s.id, max);
     if (g_ammo_logged < 4) {
       ++g_ammo_logged;
-      logf("infinite ammo: %s held at %d (was %d)", items::name(s.id), max, s.count);
+      logf("infinite ammo: %s held at %d (was %d)", catalog::name(s.id), max, s.count);
     }
   }
   return true;

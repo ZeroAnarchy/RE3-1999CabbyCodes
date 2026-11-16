@@ -1,5 +1,6 @@
 #include "dispatch.h"
 
+#include "catalog.h"
 #include "cheats.h"
 #include "config.h"
 #include "crash.h"
@@ -123,6 +124,8 @@ void tick() {
       if (config::get().trace) logf("status screen %s", s.status_screen ? "opened" : "closed");
       g_status_prev = s.status_screen;
     }
+    // The items the panels offer, as the game has them (another mod may add some).
+    catalog::tick();
     // The cheats run every tick, screens or not: holds are re-asserted every
     // frame, and a switch flipped on the status screen takes effect at once.
     cheats::tick(s.in_game, s.status_screen);

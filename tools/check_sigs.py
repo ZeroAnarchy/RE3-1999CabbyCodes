@@ -127,6 +127,12 @@ SIGS = {
         "8B 35 ?? ?? ?? ?? 33 C9 33 D2 8A 0C 86 8A 14 8D ?? ?? ?? ?? 33 C9 8A 4C 86 01 03 CD 3B D1 73 03 40",
         [(2, "inventory pointer", 0x00A623E4), (16, "item table, second column", 0x0052AC51)],
         0x0046F212),
+    "item names": (
+        "25 FF 00 00 00 8A 1C 85 ?? ?? ?? ?? 85 DB 74 1D 53 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 08 85 C0 74 0B "
+        "80 EB ?? 88 5C 24 0C 8B 74 24 0C 81 E6 FF 00 00 00 33 C0 66 8B 04 75 ?? ?? ?? ?? 5E 05 ?? ?? ?? ?? 5B C3",
+        [(8, "item table, third column", 0x0052AC52), (57, "item name offsets", 0x0051B7EC),
+         (63, "item name text", 0x0051AF10)],
+        0x0042F29A),
     "entity walk": (
         "8B 35 ?? ?? ?? ?? 81 FE ?? ?? ?? ?? C6 44 24 14 02 74 50 B8 ?? ?? ?? ?? 8B 00 8A 88 2F 01 00 00 3A CB "
         "74 20 83 38 00 74 1B",

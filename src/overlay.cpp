@@ -15,6 +15,7 @@
 #include "backends/imgui_impl_win32.h"
 #include "input.h"
 #include "inventory.h"
+#include "catalog.h"
 #include "items.h"
 #include "savefiles.h"
 
@@ -534,11 +535,11 @@ void mix_yields(int kind, int level, int made, bool easy) {
   mix_level_label(kind, level, false, label, sizeof(label));
   ImGui::Text("%s - a batch with the reloading tool makes", label);
   for (int i = 0; i < n; ++i) {
-    ImGui::BulletText("%s: %d %s", items::name(r[i].powder), game::mix_batch(r[i].base, bonus, easy),
-                      items::name(r[i].result));
+    ImGui::BulletText("%s: %d %s", catalog::name(r[i].powder), game::mix_batch(r[i].base, bonus, easy),
+                      catalog::name(r[i].result));
     if (offered && r[i].enhanced && enhanced >= 0) {
       ImGui::SameLine();
-      ImGui::TextDisabled("or %d %s", game::mix_batch(r[i].enhanced_base, enhanced, easy), items::name(r[i].enhanced));
+      ImGui::TextDisabled("or %d %s", game::mix_batch(r[i].enhanced_base, enhanced, easy), catalog::name(r[i].enhanced));
     }
   }
   if (!n) ImGui::TextDisabled("(the game's recipes were not found)");
@@ -641,13 +642,13 @@ void forget_item_dialogs() {
   g_drop_slot = -1;
 }
 
-// An item as the panel names it: its name, or its number for an id the table
-// does not know.
+// An item as the panel names it: its name, or its number for an id neither
+// the game nor items.h names.
 const char* item_label(int id, char* buf, size_t n) {
   if (id == 0) return "(empty)";
-  if (items::find(id)) return items::name(id);
-  std::snprintf(buf, n, "item 0x%02X", id);
-  return buf;
+  (void)buf;
+  (void)n;
+  return catalog::name(id);
 }
 
 // Case-insensitive substring match against "<id> 0x<id> <name>", so a list can
@@ -666,32 +667,21 @@ bool item_matches(int id, const char* name, const char* needle) {
   return false;
 }
 
-// Every item the picker offers, bank by bank and by name within a bank.
-const int* picker_order(int* n_out) {
-  static int order[items::kCount];
-  static int n = -1;
-  if (n < 0) {
-    n = 0;
-    for (const items::Def& d : items::kTable)
-      if (items::listable(d.id)) order[n++] = d.id;
-    for (int i = 1; i < n; ++i)
-      for (int j = i; j > 0 && items::listed_before(order[j], order[j - 1]); --j) std::swap(order[j], order[j - 1]);
-  }
-  *n_out = n;
-  return order;
-}
+// Every item the picker offers, bank by bank and by name within a bank: the
+// game's items, and any another mod has added to the game (catalog.h).
+const int* picker_order(int* n_out) { return catalog::order(n_out); }
 
 // Where a move would put an item, for a button's tooltip: the same answer the
 // move itself acts on (inventory::fit_into_*).
 void describe_fit(const inventory::Fit& f, int id, int count, const char* dest, const char* free_name) {
   const int topped = f.topped();
-  const char* name = items::name(id);
+  const char* name = catalog::name(id);
   if (topped > 0 && f.slot >= 0)
     ImGui::Text("Put %d onto the %s %s already holds and %d into %s %d", topped, name, dest, f.into, free_name, f.slot + 1);
   else if (topped > 0)
     ImGui::Text("Put %d onto the %s %s already holds", topped, name, dest);
   else
-    ImGui::Text("Put %s%s in %s %d", name, items::quantity(id, count).text, free_name, f.slot + 1);
+    ImGui::Text("Put %s%s in %s %d", name, catalog::quantity(id, count).text, free_name, f.slot + 1);
   if (f.left > 0) ImGui::TextDisabled("The other %d do not fit and stay where they are", f.left);
 }
 
@@ -790,10 +780,10 @@ void draw_inventory(const inventory::View& v) {
         int bank = -1;
         for (int k = 0; k < n; ++k) {
           const int oid = order[k];
-          const char* label = items::name(oid);
+          const char* label = catalog::name(oid);
           if (!item_matches(oid, label, filter)) continue;
-          if (items::bank(oid) != bank) {
-            bank = items::bank(oid);
+          if (catalog::bank(oid) != bank) {
+            bank = catalog::bank(oid);
             ImGui::SeparatorText(items::bank_name(bank));
           }
           if (first < 0) first = oid;
@@ -801,6 +791,8 @@ void draw_inventory(const inventory::View& v) {
           const bool sel = oid == g_edit_id[s];
           ImGui::PushID(oid);
           if (ImGui::Selectable(label, sel)) pick(oid);
+          if (catalog::from_mod(oid) && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Item 0x%02X, as the game names it - another mod adds or renames this item", oid);
           ImGui::PopID();
           if (sel && !filter[0]) ImGui::SetItemDefaultFocus();
         }
@@ -827,8 +819,8 @@ void draw_inventory(const inventory::View& v) {
           g_edit_dirty[s] = true;
         }
         if (ImGui::IsItemHovered() && ImGui::BeginTooltip()) {
-          if (items::is_weapon(id)) ImGui::Text("Rounds loaded - the %s takes up to %d", items::name(id), limit);
-          else ImGui::Text("One slot holds up to %d %s", limit, items::name(id));
+          if (game::item_kind(id) == items::kWeapon) ImGui::Text("Rounds loaded - the %s takes up to %d", catalog::name(id), limit);
+          else ImGui::Text("One slot holds up to %d %s", limit, catalog::name(id));
           ImGui::EndTooltip();
         }
       }
@@ -882,17 +874,17 @@ void draw_inventory(const inventory::View& v) {
       const int id = g_edit_id[as], cnt = g_edit_cnt[as];
       if (!id) {
         ImGui::Text("Empty %s's slot %d (%s%s)?", who, as + 1, item_label(live.id, lb, sizeof(lb)),
-                    items::quantity(live.id, live.count).text);
+                    catalog::quantity(live.id, live.count).text);
         if (as + 1 < v.held) ImGui::TextDisabled("The items after it move up one slot, as the game keeps them.");
       }
       else if (!live.id)
-        ImGui::Text("Put %s%s in %s's first empty slot (slot %d)?", items::name(id), items::quantity(id, cnt).text, who,
+        ImGui::Text("Put %s%s in %s's first empty slot (slot %d)?", catalog::name(id), catalog::quantity(id, cnt).text, who,
                     v.held + 1);
       else
-        ImGui::Text("Set %s's slot %d to %s%s?", who, as + 1, items::name(id), items::quantity(id, cnt).text);
+        ImGui::Text("Set %s's slot %d to %s%s?", who, as + 1, catalog::name(id), catalog::quantity(id, cnt).text);
       ImGui::TextDisabled("This writes straight into the game's inventory.");
       if (as == v.equipped && live.id && id != live.id)
-        ImGui::TextDisabled(items::is_weapon(id) ? "The slot is equipped: the game equips this weapon when the status "
+        ImGui::TextDisabled(game::item_kind(id) == items::kWeapon ? "The slot is equipped: the game equips this weapon when the status "
                                                    "screen closes."
                                                  : "The slot is equipped: this unequips it.");
       if (ImGui::Button("Apply")) {
@@ -971,7 +963,7 @@ void draw_item_box(const inventory::View& v) {
     if (v.box[i].id) order[n++] = i;
   const auto before = [&](int a, int b) {
     const inventory::Slot &x = v.box[a], &y = v.box[b];
-    if (x.id != y.id) return items::listed_before(x.id, y.id);
+    if (x.id != y.id) return catalog::listed_before(x.id, y.id);
     if (x.count != y.count) return x.count > y.count;
     return a < b;
   };
@@ -987,7 +979,7 @@ void draw_item_box(const inventory::View& v) {
   int held[items::kBankCount] = {}, matched[items::kBankCount] = {};
   for (int k = 0; k < n; ++k) {
     const int id = v.box[order[k]].id;
-    const int bk = items::bank(id);
+    const int bk = catalog::bank(id);
     ++held[bk];
     if (item_matches(id, item_label(id, lb, sizeof(lb)), filter)) ++matched[bk];
   }
@@ -1040,7 +1032,7 @@ void draw_item_box(const inventory::View& v) {
       const int i = order[k];
       const inventory::Slot e = v.box[i];
       const char* label = item_label(e.id, lb, sizeof(lb));
-      if (items::bank(e.id) != bank || !item_matches(e.id, label, filter)) continue;
+      if (catalog::bank(e.id) != bank || !item_matches(e.id, label, filter)) continue;
       ImGui::PushID(i);
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
@@ -1088,7 +1080,7 @@ void draw_item_box(const inventory::View& v) {
       ImGui::CloseCurrentPopup();
     } else {
       ImGui::Text("Throw away %s%s from box slot %d?", item_label(g_drop_seen.id, lb, sizeof(lb)),
-                  items::quantity(g_drop_seen.id, g_drop_seen.count).text, g_drop_slot + 1);
+                  catalog::quantity(g_drop_seen.id, g_drop_seen.count).text, g_drop_slot + 1);
       ImGui::TextDisabled("It is gone for good once the game is saved.");
       if (ImGui::Button("Throw away")) {
         inventory::request_drop(g_drop_slot, g_drop_seen);
@@ -1434,7 +1426,7 @@ void draw_cheats(const cheats::Status& st) {
             st.ammo_ok, "no weapon equipped");
   if (st.ammo_ok && st.ammo_item) {
     ImGui::SameLine();
-    ImGui::TextDisabled("(%s)", items::name(st.ammo_item));
+    ImGui::TextDisabled("(%s)", catalog::name(st.ammo_item));
   }
   cheat_row(cheats::kFreezeCountdown, "Freeze countdown timer",
             "Any countdown the game is running stops where it is, so the time never runs out: the Mercenaries' "

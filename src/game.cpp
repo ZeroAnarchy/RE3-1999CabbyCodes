@@ -10,6 +10,7 @@
 
 #include "config.h"
 #include "image.h"
+#include "itemtext.h"
 #include "items.h"
 #include "log.h"
 
@@ -298,6 +299,10 @@ struct Anchors {
   int box_off = 0;          // the item box, inside the block
   uintptr_t item_table = 0;
   int item_table_last = 0;
+  // Where the code names the item table and the item names, re-read once a
+  // second (refresh_item_tables) so tables another mod moves are followed.
+  uintptr_t item_table_site = 0, item_name_site = 0;
+  uintptr_t item_names = 0, item_text = 0;  // the u16 name offsets and the text they are offsets into
   // Input.
   uintptr_t in_held = 0, in_pressed = 0, in_repeat = 0;
   // Cutscenes.
@@ -493,6 +498,16 @@ const char* const kSigItemBox =
 // item one slot holds.
 const char* const kSigItemTable =
     "8B 35 ?? ?? ?? ?? 33 C9 33 D2 8A 0C 86 8A 14 8D ?? ?? ?? ?? 33 C9 8A 4C 86 01 03 CD 3B D1 73 03 40";
+// The item name lookup (0x42F29A, inside the function at 0x42F292): the item
+// table's third column (the examined name) for the id, then the name as an
+// offset (a u16 table) from the text's base. Every item name the game draws
+// comes through here, so it is where another mod that names new items has to
+// point the game - the operands are read again from the code once a second.
+const char* const kSigItemName =
+    "25 FF 00 00 00 8A 1C 85 ?? ?? ?? ?? 85 DB 74 1D 53 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 08 85 C0 74 0B "
+    "80 EB ?? 88 5C 24 0C 8B 74 24 0C 81 E6 FF 00 00 00 33 C0 66 8B 04 75 ?? ?? ?? ?? 5E 05 ?? ?? ?? ?? 5B C3";
+constexpr int kItemNameColumnOp = 8, kItemNameOffsetsOp = 57, kItemNameTextOp = 63;
+constexpr int kItemTableColumnOp = 16;  // kSigItemTable's operand: the table's second column
 // The walk over the room's entities: from index 2 up to the list's live end.
 const char* const kSigEntityWalk =
     "8B 35 ?? ?? ?? ?? 81 FE ?? ?? ?? ?? C6 44 24 14 02 74 50 B8 ?? ?? ?? ?? 8B 00 8A 88 2F 01 00 00 3A CB "
@@ -843,6 +858,21 @@ void prepare(Site s, uintptr_t at, const char* expect, const std::vector<uint8_t
   }
   g_site_ok[s] = true;
   logf("game: site %s at exe+0x%X", kSiteNames[s], image::rva(at));
+}
+
+// How many records the item table has: they run to the last item ("no item",
+// 0xAB in the game as shipped, further when another mod has given it more);
+// past that the data is something else (the combination table follows it), so
+// the end is where the kind column stops making sense.
+int scan_item_table(uintptr_t table) {
+  int last = 0;
+  for (int id = 1; id <= 0xFF; ++id) {
+    uint8_t kind = 0, max = 0;
+    if (!mem::read_safe(table + 4u * id, &kind) || !mem::read_safe(table + 4u * id + 1, &max)) break;
+    if (kind < 1 || kind > 8 || max < 1) break;
+    last = id;
+  }
+  return last;
 }
 
 // The inventory block in play, or 0 when the pointer names neither.
@@ -1615,20 +1645,23 @@ bool discover() {
   if (g.inv_ptr)
     if (const uintptr_t p = find_one("item table", kSigItemTable))
       if (u32(p + 2) == g.inv_ptr) {
-        g.item_table = u32(p + 16) - 1;
-        // The records run to the last item ("no item"); past that the data is
-        // something else, so the end is where the kind column stops making sense.
-        int last = 0;
-        for (int id = 1; id <= 0xFF; ++id) {
-          uint8_t kind = 0, max = 0;
-          if (!mem::read_safe(g.item_table + 4u * id, &kind) ||
-              !mem::read_safe(g.item_table + 4u * id + 1, &max))
-            break;
-          if (kind < 1 || kind > 8 || max < 1) break;
-          last = id;
-        }
-        g.item_table_last = last;
+        g.item_table_site = p;
+        g.item_table = u32(p + kItemTableColumnOp) - 1;
+        g.item_table_last = scan_item_table(g.item_table);
       }
+  // The item names: the lookup has to read the examined-name column of the
+  // same table.
+  if (g.item_table)
+    if (const uintptr_t p = find_one("item names", kSigItemName)) {
+      if (u32(p + kItemNameColumnOp) == g.item_table + 2) {
+        g.item_name_site = p;
+        g.item_names = u32(p + kItemNameOffsetsOp);
+        g.item_text = u32(p + kItemNameTextOp);
+      } else {
+        logf("game: item names: the lookup reads %#x, not the item table's third column - not used",
+             u32(p + kItemNameColumnOp));
+      }
+    }
   count(items_known());
 
   // 8. The input poll's button words, so the panel can take the keyboard.
@@ -1806,13 +1839,13 @@ bool discover() {
   logf("game: discovery: %s - tasks %#x/%#x (stride %#x), status screen %#x (state %#x), flags %#x, save flags %#x, "
        "HP %#x, condition %#x, entities %#x..[%#x], play time %#x (base %#x, vblanks [%#x]+%#x), save count %#x, "
        "inventory %#x (base %#x, index %#x), "
-       "item table %#x (%d records), buttons %#x/%#x/%#x, letterbox %s, movie %s (end %#x), message box %#x, "
+       "item table %#x (%d records, names %#x + %#x), buttons %#x/%#x/%#x, letterbox %s, movie %s (end %#x), message box %#x, "
        "voice %#x, countdown %#x, missile %#x, takings %#x, bank %#x (to %u), batch counts +%#x, recovery %#x "
        "(scored in full up to %d, nothing over %d), clears %#x (%d epilogues), outfit %#x",
        g_status, g.task_state_tab, g.task_entry_tab, g.task_stride, g.status_entry, g.status_state, g.flags,
        g.save_flags, g.hp, g.condition, g.entities, g.entities_end, g.timer, g.tick_base, g.vsync_obj, g.vblank_off,
        g.save_count, g.inv_ptr, g.inv_base,
-       g.inv_index, g.item_table, g.item_table_last, g.in_held, g.in_pressed, g.in_repeat,
+       g.inv_index, g.item_table, g.item_table_last, g.item_names, g.item_text, g.in_held, g.in_pressed, g.in_repeat,
        g.cinema_known ? "yes" : "no", g.movie_known ? "yes" : "no", g.movie_end, g.msg_flags, g.voice_state,
        g.countdown, g.missile, g.takings, g.bank, g.bank_max, g_mix.count_off, g.recovery,
        g.rank_steps[kRankSteps - 1].most, g.rank_steps[0].most, g.clears, g.epilogues, g.outfit);
@@ -2162,6 +2195,57 @@ int item_kind(int id) {
   if (item_rules_known() && id > 0 && id <= g.item_table_last) return peek<uint8_t>(g.item_table + 4u * id);
   return items::kind(id);
 }
+bool refresh_item_tables() {
+  static const mem::Pattern table_sig = mem::parse_pattern(kSigItemTable);
+  static const mem::Pattern name_sig = mem::parse_pattern(kSigItemName);
+  bool moved = false;
+  if (g.item_table_site && mem::matches(g.item_table_site, table_sig) && u32(g.item_table_site + 2) == g.inv_ptr) {
+    const uintptr_t table = u32(g.item_table_site + kItemTableColumnOp) - 1;
+    const int last = scan_item_table(table);
+    if (last > 0 && (table != g.item_table || last != g.item_table_last)) {
+      logf("game: the item table is now %#x with %d records (was %#x, %d)", static_cast<unsigned>(table), last,
+           static_cast<unsigned>(g.item_table), g.item_table_last);
+      g.item_table = table;
+      g.item_table_last = last;
+      moved = true;
+    }
+  }
+  uintptr_t names = 0, text = 0;
+  if (g.item_name_site && mem::matches(g.item_name_site, name_sig) &&
+      u32(g.item_name_site + kItemNameColumnOp) == g.item_table + 2) {
+    names = u32(g.item_name_site + kItemNameOffsetsOp);
+    text = u32(g.item_name_site + kItemNameTextOp);
+  }
+  if (names != g.item_names || text != g.item_text) {
+    logf("game: item names now %#x + %#x (were %#x + %#x)%s", static_cast<unsigned>(names),
+         static_cast<unsigned>(text), static_cast<unsigned>(g.item_names), static_cast<unsigned>(g.item_text),
+         names ? "" : " - the lookup's code has changed, so items are named from the mod's own list");
+    g.item_names = names;
+    g.item_text = text;
+    moved = true;
+  }
+  return moved;
+}
+
+bool item_name_live(int id, char* out, size_t n) {
+  if (!out || n < 2) return false;
+  out[0] = '\0';
+  if (!g.item_names || !g.item_text || id < 0 || id > 0xFF) return false;
+  uint16_t off = 0;
+  if (!mem::read_safe(g.item_names + 2u * id, &off)) return false;
+  // As many bytes as can be read, up to the longest a name may be.
+  uint8_t raw[itemtext::kMaxRaw];
+  const uintptr_t at = g.item_text + off;
+  size_t avail = 0;
+  if (mem::readable(at, sizeof(raw))) {
+    std::memcpy(raw, reinterpret_cast<const void*>(at), sizeof(raw));
+    avail = sizeof(raw);
+  } else {
+    while (avail < sizeof(raw) && mem::read_safe(at + avail, &raw[avail])) ++avail;  // the end of a region
+  }
+  return itemtext::decode(raw, avail, out, n);
+}
+
 bool item_stacks(int id) {
   const int k = item_kind(id);
   return (k == 2 || k == 5 || k == 6) && item_max(id) > 1;
