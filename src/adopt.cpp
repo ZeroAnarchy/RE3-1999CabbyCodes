@@ -27,6 +27,21 @@
 // finds the classes' own functions. The hooks call on through the vtable the object had, as it is at
 // the time (original()), so a tool that hooks that vtable later still gets the
 // game's frames.
+//
+// A hook another tool put in that vtable can read the object's vtable to find
+// its own original. ReShade's IDirect3D9::CreateDevice does: its vtable hooks
+// keep the address of the slot they wrote, and in the call it looks that up
+// again from the object, at `vtable_from_instance(pD3D) + 16`
+// (reshade::hooks::call). From the copy it finds nothing and calls address 0:
+// two players' crashes at the start with ReShade 6.8.0 as d3d9.dll, in
+// RE6CabbyCodes, whose adopt path this one is (2026-12-03; seen in
+// ReShade32.dll itself: `mov edx,[ebx]; add edx,0x40; call hooks::call`, then
+// `call [ebp-0xC]` with 0 in it). Here ReShade's d3d9.dll in the game's folder
+// is what the wrapper's Direct3DCreate9 import binds to. So the hook's call on
+// goes with the object back on the vtable it came with (AsGiven), and its copy
+// put back after. Only the IDirect3D9's: the device's and the swap chains'
+// calls on stay on their copies, as the overlay needs (ReShade wraps those two
+// in objects of its own, whose functions read no vtable).
 
 #include "adopt.h"
 
@@ -50,6 +65,7 @@ struct Entry {
   bool orig_static = false;  // orig is a class's vtable in a module (not another tool's copy, which it may free)
   int least = 0;             // slots the object is known to have
   int copied = 0;
+  int lent = 0;              // AsGivens under way: the object is on orig for a call on, not freed
   int nhooks = 0;
   int slot[kMaxHooks] = {};
   void* real[kMaxHooks] = {};  // what orig held in those slots at adoption
@@ -84,10 +100,12 @@ Entry* find(const void* obj) {  // under g_cs
   return nullptr;
 }
 
-// A free entry: a new one, or one whose object no longer has its copy (freed).
+// A free entry: a new one, or one whose object no longer has its copy (freed) -
+// not one lent back to its own vtable for a call on.
 Entry* free_entry() {  // under g_cs
   if (g_count < kMaxObjects) return &g_entries[g_count];
   for (Entry& e : g_entries) {
+    if (e.lent) continue;
     void* vt = nullptr;
     if (!mem::read_safe(reinterpret_cast<uintptr_t>(e.obj), &vt) || vt != e.copy) return &e;
   }
@@ -157,7 +175,7 @@ int take(void* obj, int least, int want, const Hook* hooks, int nhooks) {
     if (hooks[i].slot >= least) return 0;
   Lock lock;
   Entry* e = find(obj);
-  if (e && e->copy == vt) return e->copied;  // ours already
+  if (e && (e->copy == vt || (e->lent && e->orig == vt))) return e->copied;  // ours already (or lent for a call on)
   if (!e) e = free_entry();
   if (!e) return 0;
 
@@ -224,5 +242,32 @@ bool calling_on() { return t_calls > 0; }
 
 CallingOn::CallingOn() { ++t_calls; }
 CallingOn::~CallingOn() { --t_calls; }
+
+// The object moves only from its copy to orig, and back only from orig: a
+// vtable another tool gave it, before the call or in it, is left as it is.
+AsGiven::AsGiven(void* o) : obj(o) {
+  if (!g_ready || !o) return;
+  Lock lock;
+  Entry* e = find(o);
+  if (!e || !e->orig || !e->copy) return;
+  if (InterlockedCompareExchangePointer(static_cast<void* volatile*>(o), e->orig, e->copy) != e->copy) return;
+  ++e->lent;
+  copy = e->copy;
+  orig = e->orig;
+}
+
+AsGiven::~AsGiven() {
+  if (!copy) return;
+  void* now = nullptr;
+  {
+    Lock lock;
+    now = InterlockedCompareExchangePointer(static_cast<void* volatile*>(obj), copy, orig);
+    Entry* e = find(obj);
+    if (e && e->copy == copy && e->lent > 0) --e->lent;
+  }
+  static volatile LONG logged = 0;
+  if (now != orig && InterlockedIncrement(&logged) <= 4)
+    logf("overlay: %p was given another vtable (%p) in a call on - left on it, without the mod's hooks", obj, now);
+}
 
 }  // namespace re3cc::adopt

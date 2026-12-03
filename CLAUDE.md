@@ -65,10 +65,15 @@ slot, state transitions); `AlwaysShow = 1` draws the panel on every screen; `Dum
 bisects a fault. Keep them on only for a diagnostic run and reset them after.
 
 `tests/test_adopt.cpp` (with `tests/fake_ddraw.cpp`, a stand-in for GOG's wrapper) runs the D3D9 hooks
-under Wine, with the Steam overlay's way of hooking or Windows' compatibility shim for
-`ResidentEvil3.exe` played by the test (build and run commands in their headers; `RE3CC_ADOPT=1` makes
-the proxy take the Windows path under Wine). Keep its scratch
+under Wine, with the Steam overlay's way of hooking, Windows' compatibility shim for
+`ResidentEvil3.exe` or ReShade's `d3d9.dll` (`tests/fake_d3d9.cpp`) played by the test (build and run
+commands in their headers; `RE3CC_ADOPT=1` makes the proxy take the Windows path under Wine). The
+overlay, shim and none modes need Wine's own D3D9, so a display: without one they print "SKIP: no
+Direct3D 9". The reshade mode's Direct3D 9 is made up and needs none. Keep its scratch
 folder in `~/.cache/re3cc-test/adopt`, not in `/tmp`. See "The panel's hooks on Windows".
+
+`tests/test_asgiven.cpp` builds `src/adopt.cpp` in and runs `adopt::AsGiven` over made-up objects under
+Wine (build and run commands in its header; "PASSED").
 
 `tests/test_itemtext.cpp` (native `g++`, no Wine) reads every item name out of a dump through
 `src/itemtext.h`, the decoder the catalog uses, and checks that each of `items.h`'s items reads back as
@@ -274,7 +279,8 @@ Fear3CabbyCodes' have the Steam overlay's log and `gameoverlayrenderer.dll`'s co
   - **Every IDirect3D9 the wrapper makes** (through its Direct3DCreate9 import) gets a copy too (32
     slots) with CreateDevice, because of the shim below.
   - The hooks call on through the vtable each object had, as it is at the time, and so does the
-    cutscene pause's `present_still`. The classes' vtables are left alone.
+    cutscene pause's `present_still`. The classes' vtables are left alone. CreateDevice calls on with
+    the IDirect3D9 back on that vtable (ReShade, below).
   - Under Wine the class vtables are hooked as before.
 - **Windows' compatibility shim for `ResidentEvil3.exe`** (found 2026-10-08, the first Windows run).
   Windows' compatibility database knows the exe by name, and the shim engine (`apphelp.dll`) sits in
@@ -293,6 +299,24 @@ Fear3CabbyCodes' have the Steam overlay's log and `gameoverlayrenderer.dll`'s co
     `ResidentEvil3.exe` it got the shim's, which overwrote the hook. `RE3_MERCE.exe` was not probed.
   - `tests/test_adopt.cpp`'s "shim" mode plays it: the class path fails as the game did, the fix
     passes.
+- **ReShade's CreateDevice** (2026-12-03). Found in RE6CabbyCodes, whose adopt path this is: two players'
+  crashes at the start with ReShade 6.8.0 as `d3d9.dll`. After that fix the user asked: "fix all of them".
+  - ReShade's vtable hooks keep the address of the slot they wrote. Its IDirect3D9::CreateDevice looks
+    its original up again at `vtable_from_instance(pD3D) + 16`: the object's vtable at the time of the
+    call. From the adopted IDirect3D9's copy it finds nothing and calls address 0.
+  - Here ReShade's `d3d9.dll` in `english\` is what the wrapper's Direct3DCreate9 import binds to. Under
+    Wine the hook in the class's slot keeps the slot's address, so a Linux run never shows it.
+  - The fix: the copy's CreateDevice calls on with the object back on the vtable it came with
+    (`adopt::AsGiven`), and the copy goes back after. An object another tool moved in the meantime is
+    left where it is, and the log says so. The device and its swap chains stay on their copies: ReShade
+    wraps those in objects of its own, whose functions read no vtable.
+  - The log names the `d3d9.dll` the import leads to: its path, `ReShade <version>` from its
+    `ReShadeVersion` export, and "in the game's folder in front of the system's" for one beside the
+    wrapper. It also says where the first CreateDevice goes.
+  - `tests/test_adopt.cpp`'s "reshade" mode plays it over a made-up Direct3D 9 (no display needed). The
+    build before the fix fails it on the Windows path (CreateDevice 0x8876086C: ReShade's lookup found
+    nothing). Against the stand-in built to call 0, as ReShade does, that build crashes as RE6's players'
+    games did (`executing address 00000000`). The fix passes both paths, and against both stand-ins.
 - **Windows' D3D9 devices have vtables of their own** (in heap memory, one per device), unlike
   Wine's. IDirect3D9 objects and swap chains share their classes' vtables in `d3d9.dll`.
 - **Exit.** DllMain does nothing on a process exit. The teardown that ran there before (ImGui's D3D9
@@ -1304,6 +1328,11 @@ choice waits for the player) and for 400 ms after, so the key that answered it i
     "dx9: device ... adopted", then "implicit swap chain ... adopted".
   - Not tried yet on Windows: the Steam overlay inside the game (its log shows it attached to the
     launcher but did not follow it into `ResidentEvil3.exe`), and the Mercenaries.
+  - ReShade's CreateDevice (2026-12-03, see "The panel's hooks on Windows"): built and tested offline
+    only. The game is not on this machine, so it is not installed here: `build/ddraw.dll`. A Windows run
+    with ReShade should log `it led to d3d9.dll+... - ...\d3d9.dll: ReShade <version>, in the game's
+    folder in front of the system's`, then `the wrapper's CreateDevice ... the IDirect3D9 back on the
+    vtable it came with`, then the device adopted.
 - **Freeze play time as it is now has not been run in the game.** It was rewritten on 2026-10-07
   while the user had the game open, so no headless run was possible; `check_sigs.py` (both dumps) and
   the build vouch for it. To test: `Watch = 0xA61F58:4` in the scratch ini (not the base: it moves

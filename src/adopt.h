@@ -51,4 +51,23 @@ struct CallingOn {
   CallingOn& operator=(const CallingOn&) = delete;
 };
 
+// While one lives, an adopted object is back on the vtable it was adopted
+// from; then it is on its copy again - unless something else moved it in the
+// meantime. For a hook's call on into a function that reads the object's own
+// vtable: ReShade's IDirect3D9::CreateDevice finds its original by the address
+// of slot 16 in the vtable the object has at that moment, and from the copy it
+// found none and called address 0 (adopt.cpp). Only for a call no other thread
+// makes through the object meanwhile: one that did would miss the mod's hooks.
+// An object that is not adopted, or not on its copy, is left as it is.
+struct AsGiven {
+  explicit AsGiven(void* obj);
+  ~AsGiven();
+  AsGiven(const AsGiven&) = delete;
+  AsGiven& operator=(const AsGiven&) = delete;
+  bool back() const { return copy != nullptr; }  // the object was put back on its own vtable
+  void* obj;
+  void** copy = nullptr;  // what it goes back on
+  void** orig = nullptr;  // what it is on meanwhile
+};
+
 }  // namespace re3cc::adopt
